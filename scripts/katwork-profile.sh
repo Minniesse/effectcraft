@@ -5,7 +5,7 @@
 #
 # Each row: <package> <native|wasm32> <katwork-features|-> <crate> <present|absent>
 #   The KatWork build is `--no-default-features [--features <katwork-features>]`; with it, <crate> must not be in the
-#   normal-dependency graph of <package>. The last column is the control: with the default features (the upstream
+#   normal and build dependency graph of <package>. The last column is the control: with the default features (the upstream
 #   build) <crate> must be `present`, which proves the gate defaults on and that <crate> is spelt right; `absent`
 #   marks a row whose crate is not in that graph even upstream (the assertion is then vacuous, and is printed so).
 #   An `absent` control proves <crate> is spelt right another way: it must be a package of Cargo.lock (cargo tree
@@ -26,12 +26,12 @@ fail=0 n=0
 
 tree() {  # tree <package> <target> <crate> [cargo args...]; sets rc and out
   local pkg=$1 target=$2 crate=$3; shift 3
-  local args=(tree --locked -p "$pkg" -e normal -i "$crate" "$@")
+  local args=(tree --locked -p "$pkg" -e normal,build -i "$crate" "$@")
   [ "$target" = wasm32 ] && args+=(--target wasm32-unknown-unknown)
   out=$(cargo "${args[@]}" 2>&1); rc=$?
 }
 has_feature() {  # has_feature [cargo args...]: 0 if $dep is built with $feat, 1 without, 3 not in the graph, 2 error
-  local args=(tree --locked -p "$pkg" -e normal -f '{p} {f}' --prefix none "$@")
+  local args=(tree --locked -p "$pkg" -e normal,build -f '{p} {f}' --prefix none "$@")
   [ "$target" = wasm32 ] && args+=(--target wasm32-unknown-unknown)
   out=$(cargo "${args[@]}" 2>&1) || return 2
   grep -q "^$dep v" <<<"$out" || return 3

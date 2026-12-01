@@ -122,6 +122,9 @@ fn prerender(
 ) -> std::result::Result<Prerendered, String> {
     let exporter = cx.exporter.as_ref().ok_or("export is not available in this build")?;
     if !exporter.formats().contains(&OutputFormat::ProRes) {
+        if !cfg!(feature = "patent-codecs") {
+            return Err("codec not available in this build".into());
+        }
         return Err("ProRes export is not available in this build".into());
     }
     let comp = project.comp(cid).ok_or("no composition")?;

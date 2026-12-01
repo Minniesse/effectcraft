@@ -23,6 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
+          targets: wasm32-unknown-unknown
       - name: The gated crates are not in the KatWork build graphs
         run: bash scripts/katwork-profile.sh
       - name: The gate test, with the gate off
@@ -48,3 +49,15 @@ jobs:
           set -o pipefail
           cargo test --locked -p effectcraft-cli --no-default-features --test it without_scripting 2>&1 | tee katwork-cli-test.log
           grep -E 'test result: ok\. 2 passed; 0 failed' katwork-cli-test.log
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Exercise the codec gate
+        run: |
+          set -o pipefail
+          cargo test --locked -p effectcraft-export --no-default-features --test katwork_codecs 2>&1 | tee katwork-codecs.log
+          grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' katwork-codecs.log
+      - name: Report disabled output codecs from the CLI
+        run: |
+          set -o pipefail
+          cargo test --locked -p effectcraft-cli --no-default-features --test katwork_codecs 2>&1 | tee katwork-codecs-cli.log
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' katwork-codecs-cli.log
+      - run: cargo build --locked -p effectcraft-web --no-default-features --target wasm32-unknown-unknown

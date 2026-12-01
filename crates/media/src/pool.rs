@@ -637,6 +637,7 @@ impl Opened {
 
 /// The order `src`'s audio channels decode in; multichannel AAC's by its configuration, where
 /// the container's header shows it ([`crate::aac::config`]).
+#[cfg(feature = "patent-codecs")]
 fn channel_order(src: &MediaSource, header: Option<&[u8]>, file: Option<&dyn craft_media::ByteSource>) -> Order {
     match src.primary_audio() {
         Some((_, channels, codec)) if codec.contains("AAC") && channels > 2 => {
@@ -644,6 +645,11 @@ fn channel_order(src: &MediaSource, header: Option<&[u8]>, file: Option<&dyn cra
         }
         _ => Order::Wav,
     }
+}
+
+#[cfg(not(feature = "patent-codecs"))]
+fn channel_order(_src: &MediaSource, _header: Option<&[u8]>, _file: Option<&dyn craft_media::ByteSource>) -> Order {
+    Order::Wav
 }
 
 /// An animated GIF by path, as [`SourceSlot`] (the error message when it failed to load).

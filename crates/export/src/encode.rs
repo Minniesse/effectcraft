@@ -4,14 +4,17 @@
 
 use std::io::Write;
 
-use craft_media::isobmff::{Brand, ColorInfo, FourCc, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use effectcraft_project::render_queue::{AudioFormat, Channels, OutputFormat, ProResProfile};
+use craft_media::isobmff::{Brand, ColorInfo, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use effectcraft_project::render_queue::{AudioFormat, Channels, OutputFormat};
 use effectcraft_project::{Comp, ProjectSettings};
-use effectcraft_time::{FrameRate, Tick};
-use rayon::prelude::*;
+use effectcraft_time::Tick;
 
 use crate::{Cx, ExportError, Report, Result, State, batch_size, wants_audio};
 
+#[cfg(feature = "patent-codecs")]
+use {craft_media::isobmff::FourCc, effectcraft_project::render_queue::ProResProfile, effectcraft_time::FrameRate, rayon::prelude::*};
+
+#[cfg(feature = "patent-codecs")]
 fn enc(e: impl std::fmt::Display) -> ExportError {
     ExportError::Encode(e.to_string())
 }
@@ -65,19 +68,22 @@ pub(crate) struct Packet {
 }
 
 /// A frame for the movie encoder: 8-bit RGBA, or 8-bit 4:2:0 planes already converted on the
-/// render threads (for encoders whose [`VideoEncoder::takes_yuv420`] is true).
+/// render threads (for encoders whose `takes_yuv420` is true).
 pub(crate) enum Pixels {
     Rgba(Vec<u8>),
+    #[cfg(feature = "patent-codecs")]
     Yuv420(Yuv420),
 }
 
 /// BT.709 limited-range 8-bit 4:2:0 planes ([`rgba_to_yuv420`], or Y then U and V from the
 /// accelerator).
+#[cfg(feature = "patent-codecs")]
 pub(crate) enum Yuv420 {
     Planes { y: Vec<u8>, u: Vec<u8>, v: Vec<u8> },
     Packed(Vec<u8>),
 }
 
+#[cfg(feature = "patent-codecs")]
 impl Yuv420 {
     fn from_rgba(rgba: &[u8], w: usize, h: usize) -> Yuv420 {
         let (mut y, mut u, mut v) = (vec![], vec![], vec![]);
@@ -101,9 +107,11 @@ pub(crate) trait VideoEncoder: Send {
     fn sample_entry(&self) -> SampleEntry;
     fn encode(&mut self, rgba: &[u8], index: u64) -> Result<Vec<Packet>>;
     /// Whether frames should come as [`Pixels::Yuv420`] (converted while other frames render).
+    #[cfg(feature = "patent-codecs")]
     fn takes_yuv420(&self) -> bool {
         false
     }
+    #[cfg(feature = "patent-codecs")]
     fn encode_yuv420(&mut self, _frame: &Yuv420, _index: u64) -> Result<Vec<Packet>> {
         Err(ExportError::Unsupported("this encoder takes RGBA frames".into()))
     }
@@ -116,6 +124,7 @@ pub(crate) trait VideoEncoder: Send {
 
 // ---------------------------------------------------------------- H.264
 
+#[cfg(feature = "patent-codecs")]
 struct H264 {
     enc: craft_video::h264::Encoder,
     w: u32,
@@ -127,6 +136,7 @@ struct H264 {
     v: Vec<u8>,
 }
 
+#[cfg(feature = "patent-codecs")]
 impl H264 {
     fn new(w: u32, h: u32, rate: FrameRate, kbps: u32, codes: Codes) -> Result<H264> {
         let mut cfg = craft_video::h264::EncoderConfig::new(w, h, rate.num as u32, rate.den as u32);
@@ -144,6 +154,7 @@ impl H264 {
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 impl VideoEncoder for H264 {
     fn sample_entry(&self) -> SampleEntry {
         let cfg = craft_media::isobmff::AvcConfig::parse(&self.enc.avcc()).unwrap_or_else(|_| {
@@ -183,10 +194,12 @@ impl VideoEncoder for H264 {
     }
 }
 
+#[cfg(any(test, feature = "patent-codecs"))]
 pub(crate) use effectcraft_raster::yuv::rgba_to_yuv420;
 
 // ---------------------------------------------------------------- ProRes
 
+#[cfg(feature = "patent-codecs")]
 struct ProRes {
     enc: craft_video::prores::Encoder,
     profile: craft_video::prores::Profile,
@@ -198,10 +211,12 @@ struct ProRes {
 
 /// The `colr` atom of a ProRes render ([`output_codes`]). MOV uses QuickTime's `nclc`, which has
 /// no range flag; ProRes frames are limited range.
+#[cfg(feature = "patent-codecs")]
 fn prores_colr(c: Codes) -> ColorInfo {
     ColorInfo::Nclc { primaries: c.primaries.into(), transfer: c.transfer.into(), matrix: c.matrix.into() }
 }
 
+#[cfg(feature = "patent-codecs")]
 fn prores_profile(p: ProResProfile) -> craft_video::prores::Profile {
     use craft_video::prores::Profile;
     match p {
@@ -214,6 +229,7 @@ fn prores_profile(p: ProResProfile) -> craft_video::prores::Profile {
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 impl ProRes {
     fn new(w: u32, h: u32, profile: ProResProfile, channels: Channels, colr: ColorInfo) -> ProRes {
         // Alpha needs a 4444 flavour.
@@ -235,6 +251,7 @@ impl ProRes {
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 impl VideoEncoder for ProRes {
     fn sample_entry(&self) -> SampleEntry {
         let mut entry = SampleEntry::prores(FourCc(self.profile.fourcc()), self.w as u16, self.h as u16);
@@ -261,6 +278,7 @@ impl VideoEncoder for ProRes {
 }
 
 /// BT.709 limited-range 10-bit 4:2:2 (horizontal chroma average) or 4:4:4 from RGBA8.
+#[cfg(feature = "patent-codecs")]
 fn rgba_to_yuv_10(rgba: &[u8], w: usize, h: usize, full_chroma: bool, y: &mut [u16], cb: &mut [u16], cr: &mut [u16]) {
     let cw = if full_chroma { w } else { w.div_ceil(2) };
     debug_assert!(y.len() >= w * h && rgba.len() >= w * h * 4);
@@ -291,10 +309,12 @@ fn rgba_to_yuv_10(rgba: &[u8], w: usize, h: usize, full_chroma: bool, y: &mut [u
 // ---------------------------------------------------------------- audio
 
 enum Audio {
+    #[cfg(feature = "patent-codecs")]
     Aac(Box<craft_audio::aac::Encoder>),
     Pcm,
 }
 
+#[cfg(feature = "patent-codecs")]
 fn deinterleave(buf: &[f32], channels: usize) -> Vec<Vec<f32>> {
     (0..channels).map(|c| buf.chunks_exact(channels).map(|p| p[c]).collect()).collect()
 }
@@ -344,28 +364,45 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     };
     let codes = output_codes(&job.project.settings, channels);
     let mut venc: Box<dyn VideoEncoder> = match fmt {
+        #[cfg(feature = "patent-codecs")]
         OutputFormat::H264 => Box::new(H264::new(w, h, rate, job.output.bitrate_kbps, codes)?),
+        #[cfg(feature = "patent-codecs")]
         OutputFormat::Hevc => Box::new(crate::hevc_av1::Hevc::new(w, h, rate, job.output, codes)?),
         OutputFormat::Av1 => Box::new(crate::hevc_av1::Av1::new(w, h, rate, job.output, codes)?),
         OutputFormat::Uncompressed => Box::new(crate::uncompressed::Raw::new(w, h, channels == Channels::Rgba)?),
-        _ => Box::new(ProRes::new(w, h, job.output.prores_profile, if channels == Channels::Alpha { Channels::Rgb } else { channels }, prores_colr(codes))),
+        #[cfg(feature = "patent-codecs")]
+        OutputFormat::ProRes => {
+            Box::new(ProRes::new(w, h, job.output.prores_profile, if channels == Channels::Alpha { Channels::Rgb } else { channels }, prores_colr(codes)))
+        }
+        _ => return Err(ExportError::Unsupported(fmt.label().into())),
     };
     let brand = if matches!(fmt, OutputFormat::ProRes | OutputFormat::Uncompressed) { Brand::Mov } else { Brand::Mp4 };
     let batch = batch_size();
+    #[cfg(feature = "patent-codecs")]
     let yuv = venc.takes_yuv420();
     let render = |_: u64, img: effectcraft_raster::Image| -> Pixels {
         let px = job.pixels(&img, comp, channels, w, h);
-        if yuv { Pixels::Yuv420(Yuv420::from_rgba(&px, w as usize, h as usize)) } else { Pixels::Rgba(px) }
+        #[cfg(feature = "patent-codecs")]
+        if yuv {
+            return Pixels::Yuv420(Yuv420::from_rgba(&px, w as usize, h as usize));
+        }
+        Pixels::Rgba(px)
     };
     // H.264 frames the accelerator can convert itself come back as planes (12 MB instead of
     // 133 MB of RGBA f32 read back at 4K); everything else renders and converts as before.
     // Deferred readbacks (a browser worker) keep their pass-based path: no blocking there.
+    #[cfg(feature = "patent-codecs")]
     let gpu_yuv = yuv && channels == Channels::Rgb && !job.deferred();
     let batch_frames = async |ks: Vec<u64>| -> Vec<Pixels> {
-        if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| Pixels::Yuv420(Yuv420::Packed(p)), render) } else { job.frames(comp, ks, render).await }
+        #[cfg(feature = "patent-codecs")]
+        if gpu_yuv {
+            return job.h264_frames(comp, ks, w, h, |p| Pixels::Yuv420(Yuv420::Packed(p)), render);
+        }
+        job.frames(comp, ks, render).await
     };
     let encode = |venc: &mut Box<dyn VideoEncoder>, px: &Pixels, index: u64| match px {
         Pixels::Rgba(rgba) => venc.encode(rgba, index),
+        #[cfg(feature = "patent-codecs")]
         Pixels::Yuv420(planes) => venc.encode_yuv420(planes, index),
     };
 
@@ -411,10 +448,15 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     let mut audio = None;
     if with_audio {
         let (a, entry, start) = if brand == Brand::Mp4 {
-            let e = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(sr, chans as usize, 160_000 * chans)).map_err(enc)?;
-            let entry = SampleEntry::aac(e.audio_specific_config(), chans, sr);
-            let priming = e.priming_samples() as i64;
-            (Audio::Aac(Box::new(e)), entry, Some(priming))
+            #[cfg(not(feature = "patent-codecs"))]
+            return Err(ExportError::CodecDisabled);
+            #[cfg(feature = "patent-codecs")]
+            {
+                let e = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(sr, chans as usize, 160_000 * chans)).map_err(enc)?;
+                let entry = SampleEntry::aac(e.audio_specific_config(), chans, sr);
+                let priming = e.priming_samples() as i64;
+                (Audio::Aac(Box::new(e)), entry, Some(priming))
+            }
         } else {
             let (bits, float) = match afmt {
                 AudioFormat::S16 => (16, false),
@@ -450,6 +492,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         let buf = mix(job, start, n, sr);
         *cursor = end;
         match a {
+            #[cfg(feature = "patent-codecs")]
             Audio::Aac(e) => {
                 let planar = deinterleave(&buf, chans as usize);
                 let refs: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
@@ -488,6 +531,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     }
     write_video(&mut mux, venc.flush()?)?;
     write_audio_until(&mut mux, span_end, &mut cursor)?;
+    #[cfg(feature = "patent-codecs")]
     if let Some((Audio::Aac(e), at)) = audio.as_mut() {
         for au in e.flush() {
             mux.write_sample(*at, WriteSample { data: &au, duration: 1024, composition_offset: 0, is_sync: true }).map_err(mux_err)?;
@@ -569,6 +613,7 @@ mod tests {
         assert_eq!((y, u, v), yuv420_reference(&grey, 512, 1));
     }
 
+    #[cfg(feature = "patent-codecs")]
     #[test]
     fn yuv_of_primaries() {
         let rgba = [255u8, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255];

@@ -57,6 +57,8 @@ pub use pipeline::{CACHE_BUDGET, GPU_INFLIGHT_MAX, RENDERER_ENV, auto_gpu_frames
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error("codec not available in this build")]
+    CodecDisabled,
     #[error("composition not found")]
     NoComp,
     #[error("cancelled")]
@@ -189,9 +191,9 @@ pub struct Report {
     pub overflow: Vec<String>,
 }
 
-/// Formats this build can write (all of them; kept as the hook for optional encoders).
+/// Formats this build can write. An AV1 MP4 needs a video-only output when AAC is disabled.
 pub fn available_formats() -> Vec<OutputFormat> {
-    OutputFormat::ALL.to_vec()
+    OutputFormat::ALL.iter().copied().filter(|f| cfg!(feature = "patent-codecs") || !f.uses_patent_video()).collect()
 }
 
 /// The size of the written frames for a job (crop, resize; H.264 rounds to even).
@@ -201,12 +203,24 @@ pub fn output_size(comp: &Comp, settings: &RenderSettings, output: &OutputModule
 
 /// Whether the job writes an audio track.
 pub fn wants_audio(job: &Job) -> bool {
-    job.output.format.supports_audio()
-        && match job.output.audio {
+    writes_audio(job.project, job.comp, job.output)
+}
+
+fn writes_audio(project: &Project, comp: ItemId, output: &OutputModule) -> bool {
+    output.format.supports_audio()
+        && match output.audio {
             AudioOutput::On => true,
             AudioOutput::Off => false,
-            AudioOutput::Auto => effectcraft_render::audio::comp_has_audio(job.project, job.comp),
+            AudioOutput::Auto => effectcraft_render::audio::comp_has_audio(project, comp),
         }
+}
+
+/// Validate the output codecs before scheduling rendering or opening a file.
+pub fn validate_output(project: &Project, comp: ItemId, output: &OutputModule) -> Result<()> {
+    if !cfg!(feature = "patent-codecs") && (output.format.uses_patent_video() || output.format == OutputFormat::Av1 && writes_audio(project, comp, output)) {
+        return Err(ExportError::CodecDisabled);
+    }
+    Ok(())
 }
 
 /// Run the export (blocking). `progress` is called after every batch; returning `false` cancels.
@@ -219,6 +233,7 @@ pub fn export(job: &Job, progress: &mut dyn FnMut(&Progress) -> bool) -> Result<
 /// ([`effectcraft_render::passes`]); otherwise it never waits and frames render in parallel
 /// batches as in [`export`].
 pub async fn export_async(job: &Job<'_>, progress: &mut dyn FnMut(&Progress) -> bool) -> Result<Report> {
+    validate_output(job.project, job.comp, job.output)?;
     let t0 = Instant::now();
     let cx = Cx::new(job);
     // A job of a Render Queue run leaves the pooled working textures warm for the next one.

@@ -35,7 +35,6 @@ use craft_audio::{AudioBuffer, TrackDecoder as AudioTrackDecoder};
 use craft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
 use craft_frame::{Chroma, PixelData, Region, VideoFrame};
 use craft_media::avi::{self, AviFile};
-use craft_media::bitstream::unescape_rbsp;
 use craft_media::isobmff::{self, Mp4File};
 use craft_media::matroska::{self, MkvFile};
 use craft_media::mpegts;
@@ -47,7 +46,13 @@ use craft_media_source::{
 };
 use craft_time::{FrameRate, Tick};
 use craft_video::frame::{ColorFamily, ColorTags, Plane, Samples, Subsampling, VideoFrame as DecodedVideoFrame};
-use craft_video::{TrackDecoder, TrackDecoderOptions, VideoError, prores};
+use craft_video::{TrackDecoder, TrackDecoderOptions};
+
+#[cfg(feature = "patent-codecs")]
+use {
+    craft_media::bitstream::unescape_rbsp,
+    craft_video::{VideoError, prores},
+};
 
 mod raw_avi;
 use raw_avi::RawAvi;
@@ -65,21 +70,27 @@ const AUDIO_LOOKAHEAD: usize = 8;
 const AUDIO_SEEK_BACKUP_PACKETS: usize = 2;
 
 /// Complete first-sample read cap for the ProRes alpha probe; larger samples use the legacy route.
+#[cfg(feature = "patent-codecs")]
 const MAX_PRORES_ALPHA_SAMPLE_BYTES: u32 = 32 * 1024 * 1024;
 /// Complete first-presented sample cap for the MXF ProRes colour probe. Larger samples retain the
 /// existing colour policy; the ProRes header parser requires the complete declared frame.
+#[cfg(feature = "patent-codecs")]
 const MAX_MXF_PRORES_COLOR_SAMPLE_BYTES: u32 = 4 * 1024 * 1024;
 
 /// Only migrate APV MP4 files with bounded complete access-unit reads.
+#[cfg(feature = "patent-codecs")]
 const MAX_SHARED_APV_SAMPLE_BYTES: u32 = 32 * 1024 * 1024;
 // Match the Film GOP cache's per-source decoded-plane ceiling.
+#[cfg(feature = "patent-codecs")]
 const MAX_SHARED_APV_CACHE_BYTES: usize = 384 << 20;
+#[cfg(feature = "patent-codecs")]
 const ISOBMFF_IDENTITY_MATRIX: [i32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
 fn worker_cap() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, MAX_WORKERS)
 }
 
+#[cfg(feature = "patent-codecs")]
 fn prores_has_alpha(packet_size: u32, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<bool> {
     if packet_size > MAX_PRORES_ALPHA_SAMPLE_BYTES {
         return None;
@@ -93,6 +104,26 @@ fn supports_video_codec(codec: CodecId) -> bool {
         codec,
         CodecId::H264 | CodecId::Hevc | CodecId::Av1 | CodecId::Vp9 | CodecId::Vp8 | CodecId::ProRes | CodecId::Dnxhd | CodecId::Mpeg2Video | CodecId::Ffv1
     )
+}
+
+fn blocked_codec(id: CodecId) -> bool {
+    matches!(
+        id,
+        CodecId::H264
+            | CodecId::Hevc
+            | CodecId::ProRes
+            | CodecId::Dnxhd
+            | CodecId::Apv
+            | CodecId::Mpeg2Video
+            | CodecId::Aac
+            | CodecId::HeAac
+            | CodecId::Ac3
+            | CodecId::Eac3
+    )
+}
+
+fn codec_disabled(name: &str) -> MediaError {
+    MediaError::Unsupported(format!("{name}: codec not available in this build"))
 }
 
 /// True when `head` begins with a plausible ISO-BMFF top-level box.
@@ -721,6 +752,7 @@ where
 
 /// A probe hint only: a single configured SPS can signal a visible size different from the
 /// sample entry. Multiple or in-band parameter sets leave the initial hint to the container.
+#[cfg(feature = "patent-codecs")]
 fn nal_visible_size_hint(config: &isobmff::CodecConfig) -> Option<(u32, u32)> {
     let (_, _, width, height) = match config {
         isobmff::CodecConfig::Avc(avc) => {
@@ -855,6 +887,7 @@ fn isobmff_timecode_origin(file: &Mp4File, video_idx: usize, video_rate: FrameRa
 /// Admit only the APV MP4 shape whose timing and explicit color do not need the legacy
 /// edit-list, snap/rebase or inferred-color policies. Inspect the existing index only;
 /// APV's auxiliary alpha is per access unit and must still be decoded from each frame.
+#[cfg(feature = "patent-codecs")]
 fn simple_mp4_apv_profile(file: &Mp4File, track: &isobmff::Track) -> Option<craft_video::apv::Profile> {
     use craft_video::apv::Profile;
     if file.major_brand.0 != *b"isom" || file.fragmented || file.tracks.len() != 1 || !track.edits.is_empty() || track.edit_offset != 0 {
@@ -917,6 +950,11 @@ fn simple_mp4_apv_profile(file: &Mp4File, track: &isobmff::Track) -> Option<craf
 
 fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>> {
     let file = isobmff::open(source.clone()).ok()?;
+    if !cfg!(feature = "patent-codecs")
+        && file.tracks.iter().filter(|t| !t.samples.is_empty()).flat_map(|t| &t.entries).any(|entry| blocked_codec(entry.codec.codec_id()))
+    {
+        return Some(Err(codec_disabled(name)));
+    }
     let video_idx = file.tracks.iter().position(|t| t.kind == isobmff::TrackKind::Video && !t.samples.is_empty() && !t.entries.is_empty() && t.timescale > 0);
     let audio_candidates: Vec<(usize, usize, CodecParams, u64)> = file
         .tracks
@@ -933,6 +971,7 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
     let (video_info, video_state, presentation, duration) = if let Some(v_idx) = video_idx {
         let video_track = &file.tracks[v_idx];
         let video_params = video_track.codec_params();
+        #[cfg(feature = "patent-codecs")]
         let apv_profile = if video_params.codec == CodecId::Apv {
             Some(simple_mp4_apv_profile(&file, video_track)?)
         } else {
@@ -941,6 +980,10 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
             }
             None
         };
+        #[cfg(not(feature = "patent-codecs"))]
+        if !supports_video_codec(video_params.codec) {
+            return None;
+        }
         let container_color = video_track.video().and_then(|v| v.color.as_ref()).map(color_from_isobmff);
         let color = container_color.unwrap_or(ColorInfo::REC709);
         let (mut width, mut height) = video_track
@@ -952,7 +995,10 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
         // so frame conversion can use the actual visible size, even with in-band parameter sets.
         let aperture = video_track.video().and_then(|v| v.clean_aperture);
         if let Some(clap) = aperture {
-            (width, height) = nal_visible_size_hint(&video_track.entries[0].codec).unwrap_or((width, height));
+            #[cfg(feature = "patent-codecs")]
+            {
+                (width, height) = nal_visible_size_hint(&video_track.entries[0].codec).unwrap_or((width, height));
+            }
             if let Some(region) = clean_aperture_region(clap, (width, height)) {
                 (width, height) = (region.w as u32, region.h as u32);
             }
@@ -963,6 +1009,9 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
             std::mem::swap(&mut width, &mut height);
             par = (par.1, par.0);
         }
+        #[cfg(not(feature = "patent-codecs"))]
+        let has_alpha = video_track.video().is_some_and(|v| v.depth == 32);
+        #[cfg(feature = "patent-codecs")]
         let has_alpha = if video_params.codec == CodecId::ProRes {
             // The coded alpha plane is authoritative for ProRes, not the MOV sample-entry depth.
             let sample = video_track.samples.first()?;
@@ -974,14 +1023,16 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
         };
         let frame_rate = estimate_isobmff_frame_rate(video_track);
         let duration = Tick::from_units(i64::try_from(video_track.duration).unwrap_or(i64::MAX), i64::from(video_track.timescale));
+        let bitrate = video_track.entries.first().and_then(|entry| entry.bitrate).map(|b| u64::from(b.avg_bitrate)).filter(|&b| b > 0);
+        let (codec_name, pixel_format, bitrate) = (video_params.codec.name().to_string(), String::new(), bitrate);
+        #[cfg(feature = "patent-codecs")]
         let (codec_name, pixel_format, bitrate) = if let Some(profile) = apv_profile {
             let format = if has_alpha { "YUVA 4:4:4:4 10-bit" } else { "YUV 4:2:2 10-bit" };
             let bytes: u128 = video_track.samples.iter().map(|sample| u128::from(sample.size)).sum();
             let bitrate = (bytes * 8 * u128::from(video_track.timescale)).checked_div(u128::from(video_track.duration)).and_then(|b| u64::try_from(b).ok());
             (profile.name().into(), format.into(), bitrate)
         } else {
-            let bitrate = video_track.entries.first().and_then(|e| e.bitrate).map(|b| u64::from(b.avg_bitrate)).filter(|&b| b > 0);
-            (video_params.codec.name().to_string(), String::new(), bitrate)
+            (codec_name, pixel_format, bitrate)
         };
         let video_decoder = match TrackDecoder::with_options(&video_params, TrackDecoderOptions { threads: Some(worker_cap()), draft: false }) {
             Ok(d) => d,
@@ -1003,6 +1054,7 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
     };
 
     let start_timecode = video_idx.zip(video_info.as_ref()).and_then(|(idx, info)| isobmff_timecode_origin(&file, idx, info.frame_rate));
+    #[cfg(feature = "patent-codecs")]
     let apv_cache = video_idx.is_some_and(|idx| matches!(file.tracks[idx].codec(), Some(isobmff::CodecConfig::Apv(_)))).then(ApvFrameCache::default);
     let container = ContainerFile::Isobmff(file);
     let (audio_tracks, audio_infos) = open_audio_tracks(&container, &*source, audio_candidates)?;
@@ -1030,12 +1082,16 @@ fn open_isobmff(name: &str, source: SharedBytes) -> Option<Result<SharedSource>>
         presentation,
         video: video_state,
         audio_tracks,
+        #[cfg(feature = "patent-codecs")]
         apv_cache,
     })))
 }
 
 fn open_matroska(name: &str, source: SharedBytes) -> Option<Result<SharedSource>> {
     let file = matroska::open(source.clone()).ok()?;
+    if !cfg!(feature = "patent-codecs") && file.tracks.iter().any(|t| !t.samples.is_empty() && blocked_codec(t.codec_params().codec)) {
+        return Some(Err(codec_disabled(name)));
+    }
     let video_idx = file.tracks.iter().position(|t| t.kind == matroska::TrackKind::Video && !t.samples.is_empty() && t.timebase.0 > 0 && t.timebase.1 > 0);
     let audio_candidates: Vec<(usize, usize, CodecParams, u64)> = file
         .tracks
@@ -1081,6 +1137,9 @@ fn open_matroska(name: &str, source: SharedBytes) -> Option<Result<SharedSource>
         let frame_rate = estimate_matroska_frame_rate(video_track);
         let duration = matroska_duration(&file, video_track);
         let codec_name = video_params.codec.name().to_string();
+        #[cfg(not(feature = "patent-codecs"))]
+        let coded_alpha = false;
+        #[cfg(feature = "patent-codecs")]
         let coded_alpha = if video_params.codec == CodecId::ProRes {
             // Bound the reconstructed packet, including the prefix restored by Matroska.
             // Unknown alpha must not disable the shared reader for later pictures.
@@ -1141,6 +1200,7 @@ fn open_matroska(name: &str, source: SharedBytes) -> Option<Result<SharedSource>
         presentation: FramePresentation { container_color, par, rotation, aperture: None },
         video: video_state,
         audio_tracks,
+        #[cfg(feature = "patent-codecs")]
         apv_cache: None,
     })))
 }
@@ -1195,6 +1255,7 @@ fn finish_container_source(
         presentation: FramePresentation { container_color: None, par: (1, 1), rotation: 0, aperture: None },
         video: video_state,
         audio_tracks,
+        #[cfg(feature = "patent-codecs")]
         apv_cache: None,
     })))
 }
@@ -1279,6 +1340,9 @@ fn open_mxf(name: &str, source: SharedBytes) -> Option<Result<SharedSource>> {
 }
 
 fn open_parsed_mxf(name: &str, source: SharedBytes, file: mxf::MxfFile) -> Option<Result<SharedSource>> {
+    if !cfg!(feature = "patent-codecs") && file.tracks.iter().any(|t| (!t.samples.is_empty() || !t.chunks.is_empty()) && blocked_codec(t.codec.codec_id())) {
+        return Some(Err(codec_disabled(name)));
+    }
     let video_idx = file.tracks.iter().position(|t| t.kind == mxf::TrackKind::Picture && !t.samples.is_empty() && t.edit_rate.is_valid());
     let sound_indices: Vec<usize> =
         file.tracks.iter().enumerate().filter(|(_, t)| t.kind == mxf::TrackKind::Sound && !t.chunks.is_empty()).map(|(idx, _)| idx).collect();
@@ -1329,6 +1393,9 @@ fn open_parsed_mxf(name: &str, source: SharedBytes, file: mxf::MxfFile) -> Optio
             Ok(d) => d,
             Err(e) => return Some(Err(MediaError::Decode(e.to_string()))),
         };
+        #[cfg(not(feature = "patent-codecs"))]
+        let (color, container_color) = (ColorInfo::REC709, None);
+        #[cfg(feature = "patent-codecs")]
         let (color, container_color) =
             mxf_prores_color(&file, &*source, v_idx).map_or((ColorInfo::REC709, None), |(probe, descriptor)| (probe, Some(descriptor)));
         let v_info = VideoStreamInfo {
@@ -1381,6 +1448,7 @@ fn open_parsed_mxf(name: &str, source: SharedBytes, file: mxf::MxfFile) -> Optio
         presentation,
         video: video_state,
         audio_tracks,
+        #[cfg(feature = "patent-codecs")]
         apv_cache: None,
     })))
 }
@@ -1429,6 +1497,9 @@ fn delayed_avi_pcm_end(stream: &avi::Stream) -> Option<Tick> {
 
 fn open_avi(name: &str, source: SharedBytes) -> Option<Result<SharedSource>> {
     let file = avi::open(&*source).ok()?;
+    if !cfg!(feature = "patent-codecs") && file.streams.iter().any(|stream| !stream.chunks.is_empty() && blocked_codec(stream.codec_params().codec)) {
+        return Some(Err(codec_disabled(name)));
+    }
     let video_idx = file.streams.iter().position(|s| s.kind == avi::StreamKind::Video && !s.chunks.is_empty() && s.rate > 0 && s.scale > 0);
     let audio_candidates: Vec<(usize, usize, CodecParams, u64)> = file
         .streams
@@ -1481,13 +1552,18 @@ fn open_avi(name: &str, source: SharedBytes) -> Option<Result<SharedSource>> {
             Ok(d) => d,
             Err(e) => return Some(Err(MediaError::Decode(e.to_string()))),
         };
-        let mut info = default_video_info(width, height, frame_rate, &video_params);
-        if video_params.codec == CodecId::ProRes {
-            // The coded alpha plane is authoritative when it can be probed. Otherwise,
-            // keep the old AVI default without dropping an otherwise readable stream.
-            let alpha = video_stream.chunks.first().and_then(|chunk| prores_has_alpha(chunk.size, || file.read_chunk(&*source, v_idx, 0).ok()));
-            info.has_alpha = alpha.unwrap_or(false);
-        }
+        let info = default_video_info(width, height, frame_rate, &video_params);
+        #[cfg(feature = "patent-codecs")]
+        let info = {
+            let mut info = info;
+            if video_params.codec == CodecId::ProRes {
+                // The coded alpha plane is authoritative when it can be probed. Otherwise,
+                // keep the old AVI default without dropping an otherwise readable stream.
+                let alpha = video_stream.chunks.first().and_then(|chunk| prores_has_alpha(chunk.size, || file.read_chunk(&*source, v_idx, 0).ok()));
+                info.has_alpha = alpha.unwrap_or(false);
+            }
+            info
+        };
         let state = VideoState::packet(video_decoder);
         (Some(ContainerVideoPart { track_idx: v_idx, info, state }), duration)
     } else {
@@ -1569,6 +1645,9 @@ fn clean_ts_packet_index<S: ByteSource + ?Sized>(file: &mpegts::File, source: &S
 
 fn open_mpeg(name: &str, fmt: mpegts::Format, source: SharedBytes) -> Option<Result<SharedSource>> {
     let file = mpegts::open(&*source).ok()?;
+    if !cfg!(feature = "patent-codecs") && file.streams.iter().any(|stream| !stream.units.is_empty() && blocked_codec(stream.codec_params().codec)) {
+        return Some(Err(codec_disabled(name)));
+    }
     let origin_pts = file.streams.iter().filter_map(|s| s.pts_range().map(|(lo, _)| lo)).min().unwrap_or(0);
     let video_idx = file.streams.iter().position(|s| s.kind() == mpegts::Kind::Video && !s.units.is_empty());
     let audio_candidates: Vec<(usize, usize, CodecParams, u64)> = file
@@ -1654,6 +1733,7 @@ struct PacketVideoState {
     decoded: Vec<CachedFrame>,
 }
 
+#[cfg(feature = "patent-codecs")]
 fn decode_track_packet(
     decoder: &mut TrackDecoder,
     is_isobmff: bool,
@@ -1722,19 +1802,23 @@ struct CraftMediaSource {
     presentation: FramePresentation,
     video: Option<Mutex<VideoState>>,
     audio_tracks: Vec<AudioTrackEntry>,
+    #[cfg(feature = "patent-codecs")]
     apv_cache: Option<ApvFrameCache>,
 }
 
+#[cfg(feature = "patent-codecs")]
 #[derive(Default)]
 struct ApvFrameCache {
     entries: Mutex<Vec<CachedFrame>>,
     decode_gate: Mutex<()>,
 }
 
+#[cfg(feature = "patent-codecs")]
 fn apv_cache_fits_pair(a: usize, b: usize) -> bool {
     a.saturating_add(b) <= MAX_SHARED_APV_CACHE_BYTES
 }
 
+#[cfg(feature = "patent-codecs")]
 impl ApvFrameCache {
     fn get(&self, pts: i64) -> Option<Arc<VideoFrame>> {
         let entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1765,6 +1849,7 @@ impl ApvFrameCache {
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 impl CraftMediaSource {
     fn apv_frame(&self, track: &isobmff::Track, video_idx: usize, cache: &ApvFrameCache, time: Tick) -> Result<Arc<VideoFrame>> {
         // The admitted fine timebase uses Film's nearest-unit lookup, not the floor used
@@ -1810,6 +1895,7 @@ impl MediaSource for CraftMediaSource {
         let (Some(video_idx), Some(video_mutex)) = (self.video_track_idx, &self.video) else {
             return Err(MediaError::NoStream("video"));
         };
+        #[cfg(feature = "patent-codecs")]
         if let Some(cache) = &self.apv_cache
             && let ContainerFile::Isobmff(file) = &self.file
             && let Some(track) = file.tracks.get(video_idx)
@@ -1850,6 +1936,7 @@ impl MediaSource for CraftMediaSource {
         }
 
         let sample_count = self.file.sample_count(video_idx);
+        #[cfg(feature = "patent-codecs")]
         let is_isobmff = matches!(&self.file, ContainerFile::Isobmff(_));
         while !state.decoded.iter().any(|c| c.pts >= target_pts && c.draft == want_draft) {
             if cancelled() {
@@ -1859,8 +1946,11 @@ impl MediaSource for CraftMediaSource {
                 let idx = state.next_decode_idx;
                 let pts = self.file.sample_pts(video_idx, idx);
                 let pkt = self.file.read_sample(&*self.source, video_idx, idx)?;
-                let frames =
-                    decode_track_packet(&mut state.decoder, is_isobmff, &pkt, pts, prores::decode_frame_with).map_err(|e| MediaError::Decode(e.to_string()))?;
+                #[cfg(feature = "patent-codecs")]
+                let decoded = decode_track_packet(&mut state.decoder, is_isobmff, &pkt, pts, prores::decode_frame_with);
+                #[cfg(not(feature = "patent-codecs"))]
+                let decoded = state.decoder.decode(&pkt, pts);
+                let frames = decoded.map_err(|e| MediaError::Decode(e.to_string()))?;
                 state.next_decode_idx = idx + 1;
                 push_decoded(&mut state.decoded, frames, want_draft, self.presentation, &self.file, video_idx)?;
             } else if !state.flushed {
@@ -2181,6 +2271,10 @@ fn drain_audio_window(buf: &mut [Vec<f32>], decoded_pos: &mut i64, channels_coun
 fn open_standalone_audio(name: &str, head: &[u8], source: SharedBytes) -> Option<Result<SharedSource>> {
     let ext = std::path::Path::new(name).extension().and_then(|e| e.to_str());
     let container = craft_audio::detect_container(head, ext)?;
+    if !cfg!(feature = "patent-codecs") && matches!(container, craft_audio::Container::Adts | craft_audio::Container::Ac3) {
+        // The FilmCraft fallback validates the raw stream before reporting the codec error.
+        return None;
+    }
     let container_name = match container {
         craft_audio::Container::Wav => "wav",
         craft_audio::Container::Aiff => "aiff",
@@ -2357,6 +2451,14 @@ fn to_craft_frame(vf: DecodedVideoFrame, presentation: FramePresentation, pts: T
         None => default_par,
     };
     let mut color = resolve_color(tags, container_color);
+    // The shared RGB frame constructor defaults to full range. An explicit container range
+    // still applies when the decoder supplied no colour tags of its own.
+    if family == ColorFamily::Rgb
+        && tags == (ColorTags { full_range: true, ..ColorTags::UNSPECIFIED })
+        && let Some(container) = container_color
+    {
+        color.range = container.range;
+    }
     let bit_depth = vf.bit_depth();
     let (planes, alpha) = vf.into_planes();
 
@@ -2675,6 +2777,7 @@ fn resolve_color(vui: ColorTags, container: Option<ColorInfo>) -> ColorInfo {
 /// Resolve the clip's initial probe colour from the first presented ProRes frame, without
 /// changing decoder state or a project's saved interpretation. Later frames still resolve their
 /// own decoder fields against the descriptor; this is not a variable-profile clip probe.
+#[cfg(feature = "patent-codecs")]
 fn mxf_prores_color(file: &MxfFile, source: &dyn ByteSource, track_idx: usize) -> Option<(ColorInfo, ColorInfo)> {
     use effectcraft_project::ColorSpace;
 
@@ -2705,6 +2808,7 @@ fn mxf_prores_color(file: &MxfFile, source: &dyn ByteSource, track_idx: usize) -
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 fn color_from_mxf(picture: &mxf::PictureInfo) -> Option<ColorInfo> {
     let (primaries, transfer, matrix) = picture.color_codes();
     if (primaries, transfer, matrix) == (None, None, None) {
@@ -2861,6 +2965,7 @@ mod flac_tracks_tests;
 mod raw_avi_tests;
 
 #[cfg(test)]
+#[cfg(feature = "patent-codecs")]
 mod tests {
     use super::*;
 
