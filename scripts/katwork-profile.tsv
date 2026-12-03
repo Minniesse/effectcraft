@@ -55,3 +55,9 @@ effectcraft-web wasm32 - craft-audio/aac-decode present
 effectcraft-web wasm32 - craft-audio/aac-encode present
 effectcraft-web wasm32 - craft-audio/ac3-decode present
 effectcraft-web wasm32 - symphonia/aac present
+effectcraft-cli native - craft-audio/ac3-encode absent
+effectcraft-cli native - craft-audio/eac3-encode absent
+effectcraft-cli native - craft-heif/decode absent
+effectcraft-web wasm32 - craft-audio/ac3-encode absent
+effectcraft-web wasm32 - craft-audio/eac3-encode absent
+effectcraft-web wasm32 - craft-heif/decode absent
