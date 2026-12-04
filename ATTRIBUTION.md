@@ -148,5 +148,6 @@ configuration from these Apache-2.0 projects:
 
 | Asset | Author | Source | Licence |
 |---|---|---|---|
+| `crates/export/tests/fixtures/katwork-tone.ogg` | SoundCraft and craft-libs contributors | Synthetic Vorbis tone from [the Craft Libraries regression fixture](https://github.com/Minniesse/craft-libs/blob/5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff/crates/audio/tests/fixtures/tone.ogg) | MIT OR Apache-2.0 |
 | `crates/media/tests/fixtures/pce61-ffmpeg.aac-fixture` | Dylan M. Taylor | Original sine waves; reproducible recipe in `crates/media/tests/fixtures/README.md` | MIT OR Apache-2.0 |
 | `crates/media/tests/fixtures/monochrome-av1.mkv` | Terra854 | Original grayscale ramps from `crates/media/tests/fixtures/generate-monochrome-av1.sh` | MIT OR Apache-2.0 |

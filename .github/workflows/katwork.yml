@@ -56,7 +56,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p effectcraft-export --no-default-features --test katwork_codecs 2>&1 | tee katwork-codecs.log
-          grep -Eq '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' katwork-codecs.log
+          grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' katwork-codecs.log
       - name: Report disabled output codecs from the CLI
         run: |
           set -o pipefail

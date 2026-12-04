@@ -36,4 +36,18 @@ if output=$(bash scripts/katwork-profile.sh 2>&1); then
     exit 1
 fi
 grep -Fx 'FAIL: row 1: Cargo metadata does not declare profile-dependency/misspelled' <<<"$output"
+sed -i 's/optional = true/features = ["known"]/' Cargo.toml
+printf '%s\n' 'profile-test native - profile-dependency/known present' > scripts/katwork-profile.tsv
+if output=$(bash scripts/katwork-profile.sh 2>&1); then
+    printf 'FAIL: an enabled excluded feature passed\n%s\n' "$output"
+    exit 1
+fi
+grep -Fx 'FAIL: profile-dependency is built with known in profile-test (native, KatWork features: -)' <<<"$output"
+
+printf '%s\n' '# No checks' > scripts/katwork-profile.tsv
+if output=$(bash scripts/katwork-profile.sh 2>&1); then
+    printf 'FAIL: an empty profile passed\n%s\n' "$output"
+    exit 1
+fi
+grep -Fx 'FAIL: scripts/katwork-profile.tsv has no rows' <<<"$output"
 echo 'katwork-profile self-test: ok'

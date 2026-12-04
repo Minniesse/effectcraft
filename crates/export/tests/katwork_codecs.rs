@@ -73,6 +73,7 @@ fn royalty_free_codecs_still_work() {
     let pool = MediaPool::new();
     let frame = pool.frame_at(&footage, Tick::ZERO).unwrap();
     assert_eq!((frame.width, frame.height), (64, 48));
+    assert!(frame.data.iter().any(|pixel| pixel[..3] != frame.data[0][..3]), "the VP9 fixture should have more than one colour");
     let samples = pool.audio_samples(&footage, Tick::ZERO, 4096, 48_000);
     assert!(samples.iter().any(|sample| sample.abs() > 0.05));
     let alac = fixture(dir.path(), "เสียง ALAC.m4a", &["-c:a", "alac"], true);
@@ -120,4 +121,36 @@ fn export_formats_leave_out_patent_codecs() {
             assert!(path.exists() && !video_only.audio);
         }
     }
+}
+
+#[test]
+fn prefixed_vorbis_imports_from_disk_and_bytes() {
+    // The tone and prefixes reproduce the Craft Libraries reduced-reader regression fixtures.
+    let tone = include_bytes!("fixtures/katwork-tone.ogg");
+    let dir = tempfile::tempdir().unwrap();
+    let pool = MediaPool::new();
+    let mut failures = Vec::new();
+    for (name, prefix) in
+        [("เสียง Vorbis Dolby.ogg", [0x0b, 0x77, 0, 0, 0, 0x40, 0x40, 0]), ("เสียง Vorbis ADTS.ogg", [0xff, 0xf1, 0x50, 0x80, 0x06, 0x1f, 0xfc, 0])]
+    {
+        let bytes: std::sync::Arc<[u8]> = [&prefix[..], tone].concat().into();
+        let file = dir.path().join(name);
+        std::fs::write(&file, &bytes).unwrap();
+        pool.add_bytes(name, bytes.clone());
+        for (source, result) in [("file", probe(&file)), ("bytes", probe_bytes(name, bytes))] {
+            match result {
+                Ok(footage) => {
+                    assert!(footage.has_audio && !footage.has_video);
+                    let samples = pool.audio_samples(&footage, Tick::ZERO, 4096, 48_000);
+                    assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+                }
+                Err(error) => failures.push(format!("{name}: {source} import returned {error}")),
+            }
+        }
+        let malformed = probe_bytes(name, prefix[..].into()).expect_err("incomplete frame");
+        if malformed.to_string().contains(DISABLED) {
+            failures.push(format!("{name}: an incomplete frame was called a disabled codec"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
