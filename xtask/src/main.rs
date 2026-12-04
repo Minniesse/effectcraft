@@ -627,6 +627,10 @@ fn main() -> ExitCode {
 }
 
 /// The workspace root (the parent of `xtask/`).
+pub fn root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 /// The Cargo feature flags of `cargo xtask web` (`--no-default-features`, `--features LIST`), for
 /// its `cargo build` only.
 fn web_feature_args(args: &[String]) -> Result<Vec<String>, String> {
@@ -660,10 +664,6 @@ mod web_tests {
         assert!(web_feature_args(&args(&["--features"])).is_err());
         assert!(web_feature_args(&args(&["--features", "--dev"])).is_err());
     }
-}
-
-pub fn root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
 #[cfg(all(test, target_os = "linux"))]
