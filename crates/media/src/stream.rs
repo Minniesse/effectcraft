@@ -72,12 +72,20 @@ impl MediaSource {
     }
 }
 
+fn film_error(name: &str, error: filmcraft_media::MediaError) -> MediaError {
+    let error = MediaError::from(error);
+    match error {
+        MediaError::Unsupported(reason) if !reason.starts_with(name) => MediaError::Unsupported(format!("{name}: {reason}")),
+        other => other,
+    }
+}
+
 /// Open an in-memory movie/audio source, trying migrated `craft-media-source` routes first.
 pub(crate) fn open_bytes(name: &str, bytes: Arc<[u8]>) -> Result<MediaSource> {
     if let Some(res) = crate::craft_source::open_bytes(name, bytes.clone()) {
         return res.map(MediaSource::Craft).map_err(MediaError::from);
     }
-    filmcraft_codecs::open_bytes(name, bytes).map(MediaSource::Film).map_err(MediaError::from)
+    filmcraft_codecs::open_bytes(name, bytes).map(MediaSource::Film).map_err(|error| film_error(name, error))
 }
 
 /// A file on disk read in place: it stays open and only the requested ranges are read.
@@ -180,7 +188,7 @@ pub(crate) fn open_source(path: &Path) -> Option<(Result<MediaSource>, FileStamp
     }
     let fc_reader: filmcraft_media::SharedReader = reader;
     let opened = filmcraft_media::reader::open_reader(&name, fc_reader, &filmcraft_codecs::reader_openers(), &filmcraft_codecs::openers());
-    Some((opened.map(MediaSource::Film).map_err(MediaError::from), stamp))
+    Some((opened.map(MediaSource::Film).map_err(|error| film_error(&name, error)), stamp))
 }
 
 /// Without a native file system there is no in-place source: always `None`.
@@ -273,7 +281,10 @@ pub(crate) fn probe_source(path: &Path) -> Option<Result<MediaSource>> {
         return Some(res.map(MediaSource::Craft).map_err(MediaError::from));
     }
     let fc_reader: filmcraft_media::SharedReader = reader;
-    filmcraft_codecs::reader_openers().into_iter().find_map(|open| open(&name, legacy_head, &fc_reader)).map(|r| r.map(MediaSource::Film).map_err(Into::into))
+    filmcraft_codecs::reader_openers()
+        .into_iter()
+        .find_map(|open| open(&name, legacy_head, &fc_reader))
+        .map(|r| r.map(MediaSource::Film).map_err(|error| film_error(&name, error)))
 }
 
 #[cfg(not(any(unix, windows)))]

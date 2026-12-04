@@ -604,6 +604,11 @@ impl OutputFormat {
             OutputFormat::PngSequence | OutputFormat::JpegSequence | OutputFormat::TiffSequence | OutputFormat::ExrSequence | OutputFormat::TargaSequence
         )
     }
+    /// Whether this output always needs a video encoder excluded from the KatWork build.
+    pub fn uses_patent_video(self) -> bool {
+        matches!(self, Self::H264 | Self::Hevc | Self::ProRes)
+    }
+
     pub fn is_movie(self) -> bool {
         matches!(self, OutputFormat::H264 | OutputFormat::ProRes | OutputFormat::Uncompressed | OutputFormat::WebM | OutputFormat::Hevc | OutputFormat::Av1)
     }

@@ -55,6 +55,14 @@ No command of a compiled-out feature answers "not available in this build" any m
 build graphs, with a control that each is in the upstream build, and runs `crates/host/tests/katwork_profile.rs` with the
 features off.
 
+## Codec profile
+
+Both KatWork builds use `--no-default-features`. The default-on `patent-codecs` feature controls
+EffectCraft's media and export codecs and the FilmCraft fallback. New footage imports refuse
+files that need an excluded codec. Existing project metadata stays readable. The reduced export
+list includes WebM with Opus and video-only AV1 MP4. Audio in AV1 MP4 requires AAC and is refused
+before rendering starts. The KatWork profile checks the codec features in both dependency graphs.
+
 ## The marks
 
 The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team and are not covered by the app's licence. This fork

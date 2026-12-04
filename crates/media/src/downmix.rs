@@ -19,6 +19,7 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
+#[cfg(feature = "patent-codecs")]
 use craft_audio::aac::{AudioSpecificConfig, ProgramConfig};
 
 /// A source channel's contribution to the left and right outputs, before normalisation.
@@ -89,6 +90,7 @@ pub enum Order {
 
 /// How FilmCraft's decoder hands over AAC with the configuration `asc`: it reorders channel
 /// configurations 3 to 6, 11 and 12 to WAVE / SMPTE and leaves 7 and PCE layouts in element order.
+#[cfg(feature = "patent-codecs")]
 pub fn aac_order(asc: &AudioSpecificConfig) -> Order {
     match (asc.channel_config, &asc.pce) {
         (4, _) => Order::Speakers(CONFIG_4.into()),
@@ -105,6 +107,7 @@ pub fn aac_order(asc: &AudioSpecificConfig) -> Order {
 /// types (`true` for a pair) and the channels of the ffmpeg layout with that structure (the first
 /// ffmpeg 8.1 lists, where several share it: 6.1 for 6.1(back) and 6.1(front), 7.1(wide) for
 /// 7.1(wide-side)).
+#[cfg(feature = "patent-codecs")]
 const FFMPEG_PCE: [(&[bool], &[bool], &[bool], &[Pair]); 6] = [
     (&[true, false], &[false], &[false], &[FL, FR, FC, LFE, CS]),
     (&[true, false], &[false], &[true], &[FL, FR, FC, LFE, SL, SR]),
@@ -118,6 +121,7 @@ const FFMPEG_PCE: [(&[bool], &[bool], &[bool], &[Pair]); 6] = [
 /// (it names itself in the PCE's comment), otherwise by position (ISO/IEC 14496-3's program config element):
 /// front pairs left and right, a front single the centre, side and back pairs surrounds, a side
 /// or back single a back centre.
+#[cfg(feature = "patent-codecs")]
 fn pce_speakers(pce: &ProgramConfig) -> Vec<Pair> {
     let pairs = |els: &[(bool, u8)]| els.iter().map(|e| e.0).collect::<Vec<_>>();
     let (front, side, back) = (pairs(&pce.front), pairs(&pce.side), pairs(&pce.back));
@@ -186,14 +190,18 @@ mod tests {
     }
 
     /// AudioSpecificConfigs as ffmpeg 8.1 and craft-audio's encoder write them (48 kHz AAC-LC).
+    #[cfg(feature = "patent-codecs")]
     const PCE_FFMPEG_61: &str = "118004c848002000c4400d4c61766336322e32382e31303256e500";
+    #[cfg(feature = "patent-codecs")]
     const PCE_FILMCRAFT_61: &str = "118004c845000108840000";
 
+    #[cfg(feature = "patent-codecs")]
     fn order(hex: &str) -> Order {
         let asc: Vec<u8> = (0..hex.len() / 2).filter_map(|i| hex.get(2 * i..2 * i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect();
         aac_order(&AudioSpecificConfig::parse(&asc).expect("an AudioSpecificConfig"))
     }
 
+    #[cfg(feature = "patent-codecs")]
     fn speakers(order: &Order) -> Vec<Pair> {
         match order {
             Order::Speakers(s) => s.to_vec(),
@@ -202,6 +210,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "patent-codecs")]
     fn aac_order_follows_the_channel_configuration() {
         for n in [1, 2, 3, 5, 6, 11, 12] {
             assert_eq!(aac_order(&AudioSpecificConfig::lc(3, n)), Order::Wav, "configuration {n}");
@@ -213,6 +222,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "patent-codecs")]
     fn only_ffmpeg_pce_structures_it_misplaces_take_its_channel_order() {
         let pce = |comment: &[u8], side: Vec<(bool, u8)>, lfe: Vec<u8>| ProgramConfig {
             front: vec![(true, 0), (false, 0)],

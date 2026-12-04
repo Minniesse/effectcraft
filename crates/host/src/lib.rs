@@ -44,6 +44,15 @@ impl Exporter for FileExporter {
     fn formats(&self) -> Vec<OutputFormat> {
         effectcraft_export::available_formats()
     }
+    fn validate_output(
+        &self,
+        project: &effectcraft_engine::project::Project,
+        comp: effectcraft_engine::project::ItemId,
+        output: &effectcraft_engine::project::render_queue::OutputModule,
+    ) -> Result<(), String> {
+        effectcraft_export::validate_output(project, comp, output).map_err(|e| e.to_string())
+    }
+
     fn supports_skip_existing(&self, settings: &effectcraft_project::render_queue::RenderSettings) -> bool {
         // The exporter's existence check precedes storage-overflow redirection.
         self.sink.is_none() && !cfg!(target_arch = "wasm32") && !settings.storage_overflow

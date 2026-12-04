@@ -9,6 +9,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["patent-codecs"]
+patent-codecs = ["effectcraft-media/patent-codecs", "craft-video/hevc-decode", "craft-video/h264-encode", "craft-video/hevc-encode", "craft-video/prores", "craft-audio/aac-encode"]
+
 [dependencies]
 effectcraft-time = { workspace = true }
 effectcraft-project = { workspace = true }
@@ -33,6 +37,6 @@ tempfile = { workspace = true }
 effectcraft-media = { workspace = true }
 effectcraft-effects = { workspace = true }
 effectcraft-color = { workspace = true }
-# The decoders that check the VP9, HEVC and AV1 encoders round-trip (av1 is already on).
-craft-video = { workspace = true, features = ["vp9-decode", "hevc-decode"] }
+# The decoder that checks VP9 encodes round-trip (HEVC and AV1 are covered by the features above).
+craft-video = { workspace = true, features = ["vp9-decode"] }
 effectcraft-keyframe = { workspace = true }

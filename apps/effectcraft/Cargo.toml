@@ -10,7 +10,8 @@ default-run = "effectcraft"
 workspace = true
 
 [features]
-default = ["model-download", "plugins", "scripting", "self-update"]
+default = ["patent-codecs", "model-download", "plugins", "scripting", "self-update"]
+patent-codecs = ["effectcraft-host/patent-codecs"]
 model-download = ["effectcraft-host/model-download"]
 # WebAssembly effect plug-ins, the Plug-in Library and external effect helpers; also the
 # start-up load of <config>/Plug-ins.

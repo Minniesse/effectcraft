@@ -772,6 +772,7 @@ impl<'a> Cx<'a> {
     /// by the accelerator ([`effectcraft_render::Accelerator::comp_frame_yuv420`]). Only for
     /// frames that need nothing done after the render (progressive, at the project's depth, no
     /// crop or resize, rendered at exactly `w`×`h`). `None`: render it with [`Cx::frame`].
+    #[cfg(feature = "patent-codecs")]
     fn yuv420_frame(&self, comp: &Comp, i: u64, w: u32, h: u32, on: crate::JobRenderer) -> Option<Vec<u8>> {
         if self.deferred() {
             return None;
@@ -808,6 +809,7 @@ impl<'a> Cx<'a> {
 
     /// Output frames `ks` for the H.264 encoder: the accelerator's planes
     /// ([`Cx::yuv420_frame`]) where it can, otherwise `fallback` of the frame rendered as usual.
+    #[cfg(feature = "patent-codecs")]
     pub(crate) fn h264_frames<T: Send>(
         &self,
         comp: &Comp,

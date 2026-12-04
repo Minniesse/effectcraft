@@ -105,6 +105,10 @@ pub struct ExportResult {
 pub trait Exporter: Send + Sync {
     /// Formats this build can write.
     fn formats(&self) -> Vec<OutputFormat>;
+    /// Validate codec requirements that depend on this output and its composition.
+    fn validate_output(&self, _project: &Project, _comp: ItemId, _output: &OutputModule) -> Result<(), String> {
+        Ok(())
+    }
     /// Whether Skip Existing Files preserves sequence frames written by earlier items. Exporters
     /// without an existence check (such as memory sinks) must keep the conservative default.
     /// The check must cover the final destination for these settings, including any overflow.
@@ -578,7 +582,14 @@ impl Session {
                     let p = self.prefs.output_name(&p, bits);
                     modules.extend(self.segments(&m, &p));
                 }
-                Some(_) => return Err(RenderStatus::Failed(format!("{} export is not available", om.format.label()))),
+                Some(_) => {
+                    let message = if !cfg!(feature = "patent-codecs") && om.format.uses_patent_video() {
+                        "codec not available in this build".into()
+                    } else {
+                        format!("{} export is not available", om.format.label())
+                    };
+                    return Err(RenderStatus::Failed(message));
+                }
                 None if self.project.comp(it.comp).is_none() => return Err(RenderStatus::Failed("composition missing".into())),
                 None => return Err(RenderStatus::NeedsOutput),
             }
@@ -612,6 +623,16 @@ impl Session {
         let exporter = self.exporter.clone().ok_or("export is not available in this build")?;
         let formats = exporter.formats();
         let (mut items, mut problems) = self.queued_outputs(&formats);
+        items.retain(|modules| {
+            if let Some((id, error)) =
+                modules.iter().find_map(|(item, _)| exporter.validate_output(&self.project, item.comp, &item.output).err().map(|error| (item.id, error)))
+            {
+                problems.push((id, RenderStatus::Failed(error)));
+                false
+            } else {
+                true
+            }
+        });
         let refused = self.check_outputs(&items);
         // Two outputs of this job on one file: the render would replace its own output, so it is
         // refused before anything is written (the items refused above take no part).
@@ -619,6 +640,10 @@ impl Session {
             return Err(refusal);
         }
         items.retain(|modules| modules.first().is_none_or(|(it, _)| !refused.iter().any(|r| r.item == it.id)));
+        let first_failure = problems.iter().find_map(|(_, status)| match status {
+            RenderStatus::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        });
         problems.extend(refused.iter().map(|r| (r.item, RenderStatus::Failed(r.reason.clone()))));
         if !problems.is_empty() {
             let p = Arc::make_mut(&mut self.project);
@@ -639,7 +664,7 @@ impl Session {
         }
         if items.is_empty() {
             return Err(match refused.as_slice() {
-                [] => "nothing is queued: add a composition (Composition ▸ Add to Render Queue) and tick Render".into(),
+                [] => first_failure.unwrap_or_else(|| "nothing is queued: add a composition (Composition ▸ Add to Render Queue) and tick Render".into()),
                 [only] => only.reason.clone(),
                 [first, ..] => format!("{} items would replace files the project reads; first: {}", refused.len(), first.reason),
             });

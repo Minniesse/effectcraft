@@ -10,7 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = ["model-download", "plugins", "scripting"]
+default = ["patent-codecs", "model-download", "plugins", "scripting"]
+patent-codecs = []
 # `roto.model.download` and `face.model.download`: fetch model weights with the system curl.
 # Without it those commands are unknown; Install from File still works.
 model-download = []

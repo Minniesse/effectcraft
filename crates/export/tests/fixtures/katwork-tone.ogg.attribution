@@ -1,0 +1,6 @@
+asset: crates/export/tests/fixtures/katwork-tone.ogg
+title: Synthetic Vorbis tone for reduced audio import tests
+author: SoundCraft and craft-libs contributors
+source: https://github.com/Minniesse/craft-libs/blob/5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff/crates/audio/tests/fixtures/tone.ogg
+license: MIT OR Apache-2.0
+added: 2026-12-04

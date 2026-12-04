@@ -2,10 +2,13 @@
 //! movie writer (`hvc1` / `av01` sample entries) and AV1 in WebM, configured from the Output
 //! Module's [`VideoCodecOptions`].
 
-use craft_media::isobmff::{Av1Config, CodecConfig, FourCc, HevcConfig, SampleEntry};
-use effectcraft_project::render_queue::{CodecProfile, OutputModule, RateControlMode, VideoCodecOptions};
+use craft_media::isobmff::{Av1Config, CodecConfig, FourCc, SampleEntry};
+use effectcraft_project::render_queue::{OutputModule, RateControlMode, VideoCodecOptions};
 use effectcraft_time::FrameRate;
 use rayon::prelude::*;
+
+#[cfg(feature = "patent-codecs")]
+use {craft_media::isobmff::HevcConfig, effectcraft_project::render_queue::CodecProfile};
 
 use crate::encode::{Codes, Packet, VideoEncoder};
 use crate::{ExportError, Result};
@@ -54,6 +57,7 @@ struct Planes {
 
 // ---------------------------------------------------------------- HEVC
 
+#[cfg(feature = "patent-codecs")]
 pub(crate) struct Hevc {
     enc: craft_video::hevc::Encoder,
     w: u32,
@@ -64,6 +68,7 @@ pub(crate) struct Hevc {
 }
 
 /// The HEVC encoder settings for an output module.
+#[cfg(feature = "patent-codecs")]
 pub(crate) fn hevc_config(w: u32, h: u32, rate: FrameRate, om: &OutputModule) -> craft_video::hevc::EncoderConfig {
     use craft_video::hevc as he;
     let o: &VideoCodecOptions = &om.codec;
@@ -81,6 +86,7 @@ pub(crate) fn hevc_config(w: u32, h: u32, rate: FrameRate, om: &OutputModule) ->
     cfg
 }
 
+#[cfg(feature = "patent-codecs")]
 impl Hevc {
     pub(crate) fn new(w: u32, h: u32, rate: FrameRate, om: &OutputModule, codes: Codes) -> Result<Hevc> {
         let mut cfg = hevc_config(w, h, rate, om);
@@ -91,6 +97,7 @@ impl Hevc {
     }
 }
 
+#[cfg(feature = "patent-codecs")]
 impl VideoEncoder for Hevc {
     fn sample_entry(&self) -> SampleEntry {
         let cfg = HevcConfig::parse(&self.enc.hvcc()).unwrap_or_default();
@@ -186,6 +193,7 @@ mod tests {
         assert_eq!(u.len(), 1);
     }
 
+    #[cfg(feature = "patent-codecs")]
     #[test]
     fn codec_options_map_to_encoder_settings() {
         let mut om = OutputModule::for_format(effectcraft_project::render_queue::OutputFormat::Hevc);

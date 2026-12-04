@@ -747,6 +747,7 @@ fn formats(s: &mut Session, _: &Value) -> Result<Value> {
     let avail = s.exporter.as_ref().map(|e| e.formats()).unwrap_or_default();
     let v: Vec<Value> = OutputFormat::ALL
         .iter()
+        .filter(|f| cfg!(feature = "patent-codecs") || !f.uses_patent_video())
         .map(|f| {
             json!({
                 "id": format!("{f:?}"),
@@ -844,11 +845,12 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let cid = comp_id(s, p)?;
     let format = OutputFormat::from_path(&path).unwrap_or(OutputFormat::H264);
     let exporter = s.exporter.clone().ok_or_else(|| EngineError::Other("export is not available in this build".into()))?;
+    let mut item = RenderQueueItem::new(0, cid);
+    item.output = OutputModule::for_format(format);
+    exporter.validate_output(&s.project, cid, &item.output).map_err(EngineError::Other)?;
     if !exporter.formats().contains(&format) {
         return Err(EngineError::Other(format!("{} export is not available", format.label())));
     }
-    let mut item = RenderQueueItem::new(0, cid);
-    item.output = OutputModule::for_format(format);
     item.output.output = path.clone();
     if let Some(refusal) = s.check_outputs(&[vec![(item.clone(), path.clone())]]).first() {
         return Err(EngineError::Other(refusal.reason.clone()));

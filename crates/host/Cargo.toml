@@ -10,7 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = ["plugins", "scripting", "model-download"]
+default = ["patent-codecs", "plugins", "scripting", "model-download"]
+patent-codecs = ["effectcraft-media/patent-codecs", "effectcraft-export/patent-codecs", "effectcraft-engine/patent-codecs"]
 # WebAssembly effect plug-ins (wasmi, native only) and the external effect helpers (child
 # processes): `effect.plugins.load`, the Plug-in Library, `effect.helpers.*`.
 plugins = ["dep:effectcraft-plugin", "dep:effectcraft-helper-host", "effectcraft-engine/plugins"]
